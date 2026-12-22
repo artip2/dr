@@ -3,123 +3,122 @@
   const videoScreen = document.getElementById('videoScreen');
   const video = document.getElementById('rickrollVideo');
 
-  // Тайминг от момента, когда поздравление полностью появилось на экране.
   const ENVELOPE_OPEN_DELAY = 1100;
   const LETTER_REVEAL_DELAY = 850;
   const GREETING_DISPLAY_TIME = 10000;
-  const VIDEO_READY_TIMEOUT = 15000;
+  const VIDEO_READY_TIMEOUT = 20000;
 
-  let videoStarted = false;
-  let waitingForVideo = false;
+  let transitionStarted = false;
+  let playbackStarted = false;
+  let retryTimer = null;
 
-  // Готовим MP4 заранее, пока Таня читает поздравление.
-  // Важно: никогда не включаем muted как запасной вариант — это и было
-  // причиной ситуации, когда видео иногда запускалось без звука.
   video.autoplay = true;
+  video.preload = 'auto';
+  video.playsInline = true;
   video.muted = false;
   video.defaultMuted = false;
   video.volume = 1;
+
+  // Start loading immediately, while the greeting is on screen.
   video.load();
 
-  function waitUntilVideoCanPlay() {
-    if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+  function waitForFirstFrame() {
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
       return Promise.resolve();
     }
-
     return new Promise((resolve, reject) => {
-      let finished = false;
-      const cleanup = () => {
+      let done = false;
+      const finish = (fn) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        video.removeEventListener('loadeddata', onReady);
         video.removeEventListener('canplay', onReady);
         video.removeEventListener('error', onError);
-        window.clearTimeout(timeoutId);
-      };
-      const finish = (callback, value) => {
-        if (finished) return;
-        finished = true;
-        cleanup();
-        callback(value);
+        fn();
       };
       const onReady = () => finish(resolve);
-      const onError = () => finish(reject, new Error('Не удалось загрузить riikkk.mp4'));
-      const timeoutId = window.setTimeout(
-        () => finish(reject, new Error('Видео загружается слишком долго')),
-        VIDEO_READY_TIMEOUT
-      );
-
-      video.addEventListener('canplay', onReady, { once: true });
-      video.addEventListener('error', onError, { once: true });
-
-      // Повторная проверка закрывает случай, когда canplay успел произойти
-      // между первой проверкой readyState и установкой обработчика.
-      if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) onReady();
+      const onError = () => finish(() => reject(new Error('Не удалось прочитать riikkk.mp4')));
+      const timer = setTimeout(() => finish(() => reject(new Error('Истекло время ожидания видео'))), VIDEO_READY_TIMEOUT);
+      video.addEventListener('loadeddata', onReady);
+      video.addEventListener('canplay', onReady);
+      video.addEventListener('error', onError);
     });
   }
 
-  async function startVideoWithAudio() {
-    if (videoStarted || waitingForVideo) return;
-    waitingForVideo = true;
-
+  function revealVideoScreen() {
     document.body.classList.add('video-mode');
     videoScreen.classList.add('show');
     videoScreen.setAttribute('aria-hidden', 'false');
-
-    try {
-      await waitUntilVideoCanPlay();
-      video.currentTime = 0;
-      video.muted = false;
-      video.defaultMuted = false;
-      video.volume = 1;
-
-      // Если браузер разрешает autoplay со звуком — воспроизведение начнётся.
-      // Если запрещает, не переключаем ролик в беззвучный режим.
-      await video.play();
-      videoStarted = true;
-    } catch (error) {
-      // Не глушим видео. На некоторых браузерах нужен пользовательский жест.
-      // Невидимая обработка касания/клика по самому экрану видео даст такую
-      // возможность без отдельной кнопки или надписи поверх ролика.
-      console.warn('Автозапуск видео со звуком не удался:', error);
-    } finally {
-      waitingForVideo = false;
-    }
   }
 
-  function retryPlaybackFromGesture() {
-    if (videoStarted || video.error) return;
-
+  async function attemptPlay() {
+    if (playbackStarted || video.error) return;
     video.muted = false;
     video.defaultMuted = false;
     video.volume = 1;
-
-    // play() вызывается прямо внутри события касания/клика, чтобы браузер
-    // распознал его как разрешённое пользователем действие.
-    const playRequest = video.play();
-    if (playRequest && typeof playRequest.then === 'function') {
-      playRequest.then(() => {
-        videoStarted = true;
-      }).catch((error) => {
-        console.warn('Повторный запуск видео не удался:', error);
-      });
+    try {
+      await video.play();
+      playbackStarted = true;
+      videoScreen.classList.add('has-video');
+    } catch (err) {
+      // Do not mute as a fallback. Keep the prepared poster visible and retry.
+      console.warn('Браузер пока не разрешил воспроизведение со звуком:', err);
+      scheduleRetry();
     }
   }
 
-  videoScreen.addEventListener('pointerdown', retryPlaybackFromGesture, { passive: true });
-  video.addEventListener('playing', () => {
-    videoStarted = true;
-    video.muted = false;
-    video.volume = 1;
-  });
-
-  function showVideo() {
-    startVideoWithAudio();
+  function scheduleRetry() {
+    if (retryTimer || playbackStarted) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      attemptPlay();
+    }, 900);
   }
 
-  window.setTimeout(() => {
-    scene.classList.add('opened');
+  async function startVideo() {
+    if (transitionStarted) return;
+    transitionStarted = true;
 
-    window.setTimeout(() => {
+    try {
+      // Wait for a decoded frame BEFORE hiding the greeting, avoiding a black flash.
+      await waitForFirstFrame();
+      video.currentTime = 0;
+      revealVideoScreen();
+      await attemptPlay();
+    } catch (err) {
+      console.error(err);
+      // Keep a designed dark fallback instead of exposing a plain black screen.
+      revealVideoScreen();
+    }
+  }
+
+  // A tap/click anywhere on the video is a retry gesture; no visible button.
+  videoScreen.addEventListener('pointerdown', () => {
+    if (!playbackStarted) attemptPlay();
+  });
+  video.addEventListener('playing', () => {
+    playbackStarted = true;
+    videoScreen.classList.add('has-video');
+    video.volume = 1;
+    video.muted = false;
+  });
+  video.addEventListener('waiting', () => {
+    if (!playbackStarted) scheduleRetry();
+  });
+  video.addEventListener('stalled', scheduleRetry);
+  video.addEventListener('canplay', () => {
+    if (transitionStarted && !playbackStarted) attemptPlay();
+  });
+  video.addEventListener('error', () => {
+    console.error('Ошибка видео:', video.error);
+  });
+
+  setTimeout(() => {
+    scene.classList.add('opened');
+    setTimeout(() => {
       scene.classList.add('show-greeting');
-      window.setTimeout(showVideo, GREETING_DISPLAY_TIME);
+      setTimeout(startVideo, GREETING_DISPLAY_TIME);
     }, LETTER_REVEAL_DELAY);
   }, ENVELOPE_OPEN_DELAY);
 })();
