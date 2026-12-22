@@ -44,12 +44,15 @@
       preload="auto"
       playsinline
       webkit-playsinline
-      disablepictureinpicture
-      controlslist="nodownload noplaybackrate nofullscreen"
+      controls
       aria-label="Видео-поздравление">
       <source src="riikkk.mp4" type="video/mp4" />
     </video>
-
+    <div class="video-prompt" id="videoPrompt">
+      <p class="video-prompt-title">Видео-поздравление</p>
+      <button class="video-start-button" id="videoStartButton" type="button">Смотреть видео со звуком</button>
+      <p class="video-status" id="videoStatus" role="status" aria-live="polite">Нажми, чтобы начать воспроизведение.</p>
+    </div>
   </section>
 
   <script src="script.js"></script>
